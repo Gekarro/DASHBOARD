@@ -1,0 +1,2515 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gestor de Tareas V18 - Filtros Multi-Estado</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif; }
+    .status-badge { transition: all 0.2s ease; cursor: pointer; }
+    .status-badge:hover { transform: scale(1.05); box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+    .editable-field { cursor: pointer; padding: 4px 8px; border-radius: 4px; transition: background-color 0.2s; }
+    .editable-field:hover { background-color: #f3f4f6; }
+    .modal-overlay { background-color: rgba(0, 0, 0, 0.5); }
+    input:focus, select:focus, textarea:focus { outline: none; }
+    .sortable-header { cursor: pointer; user-select: none; transition: background-color 0.2s; }
+    .sortable-header:hover { background-color: rgba(255, 255, 255, 0.1); }
+    .sortable-header:active { background-color: rgba(255, 255, 255, 0.2); }
+    .undo-button { transition: all 0.2s ease; }
+    .undo-button:hover { transform: translateY(-1px); }
+    .undo-button:active { transform: translateY(0); }
+    .undo-button:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+    
+    /* Estilos para selectores desplegables */
+    select {
+      transition: all 0.2s ease;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    }
+    select:hover {
+      box-shadow: 0 2px 5px rgba(0,0,0,0.15);
+    }
+    select:focus {
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.3);
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    const Icons = {
+      Clock: () => <span>⏱️</span>,
+      Send: () => <span>📤</span>,
+      AlertCircle: () => <span>⚠️</span>,
+      FileText: () => <span>📄</span>,
+      CheckCircle: () => <span>✅</span>,
+      Ban: () => <span>🚫</span>,
+      ChevronLeft: () => <span>◀</span>,
+      ChevronRight: () => <span>▶</span>,
+      Calendar: () => <span>📅</span>,
+      Users: () => <span>👥</span>,
+      Download: () => <span>💾</span>,
+      Upload: () => <span>📤</span>,
+      RefreshCw: () => <span>🔄</span>,
+      Search: () => <span>🔍</span>,
+      Plus: () => <span>➕</span>,
+      X: () => <span>✖</span>,
+      Edit: () => <span>✏️</span>,
+      Trash: () => <span>🗑️</span>,
+      Menu: () => <span>☰</span>,
+      BarChart: () => <span>📊</span>,
+      Undo: () => <span>↶</span>,
+      Redo: () => <span>↷</span>
+    };
+
+    const INITIAL_DATA = {
+      "Enero": [], "Febrero": [], "Marzo": [], "Abril": [], "Mayo": [], "Junio": [],
+      "Julio": [], "Agosto": [], "Septiembre": [], "Octubre": [], "Noviembre": [], "Diciembre": []
+    };
+
+    const GestorTareasFinal = () => {
+      const [tasks, setTasks] = useState(() => {
+        const saved = localStorage.getItem('tasksDataV6');
+        if (saved) {
+          try {
+            return JSON.parse(saved);
+          } catch (e) {
+            return INITIAL_DATA;
+          }
+        }
+        return INITIAL_DATA;
+      });
+
+      // ====== SISTEMA DE HISTORIAL PARA DESHACER/REHACER ======
+      const [history, setHistory] = useState([]);
+      const [historyIndex, setHistoryIndex] = useState(-1);
+      const MAX_HISTORY = 30;
+      const isUndoingRef = useRef(false);
+
+      // Función para guardar estado en el historial
+      const saveToHistory = (currentState) => {
+        if (isUndoingRef.current) return; // No guardar si estamos deshaciendo
+
+        setHistory(prev => {
+          const newHistory = prev.slice(0, historyIndex + 1);
+          newHistory.push(JSON.parse(JSON.stringify(currentState)));
+          
+          // Limitar el tamaño del historial
+          if (newHistory.length > MAX_HISTORY) {
+            newHistory.shift();
+            return newHistory;
+          }
+          return newHistory;
+        });
+        
+        setHistoryIndex(prev => {
+          const newIndex = prev + 1;
+          return newIndex >= MAX_HISTORY ? MAX_HISTORY - 1 : newIndex;
+        });
+      };
+
+      // Función para deshacer
+      const undo = () => {
+        if (historyIndex > 0) {
+          isUndoingRef.current = true;
+          const previousState = history[historyIndex - 1];
+          setTasks(previousState);
+          setHistoryIndex(prev => prev - 1);
+          setTimeout(() => {
+            isUndoingRef.current = false;
+          }, 100);
+        }
+      };
+
+      // Función para rehacer
+      const redo = () => {
+        if (historyIndex < history.length - 1) {
+          isUndoingRef.current = true;
+          const nextState = history[historyIndex + 1];
+          setTasks(nextState);
+          setHistoryIndex(prev => prev + 1);
+          setTimeout(() => {
+            isUndoingRef.current = false;
+          }, 100);
+        }
+      };
+
+      // Atajos de teclado
+      useEffect(() => {
+        const handleKeyDown = (e) => {
+          // Ctrl+Z o Cmd+Z para deshacer
+          if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+            e.preventDefault();
+            undo();
+          }
+          // Ctrl+Y o Ctrl+Shift+Z o Cmd+Shift+Z para rehacer
+          if (((e.ctrlKey || e.metaKey) && e.key === 'y') || 
+              ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'z')) {
+            e.preventDefault();
+            redo();
+          }
+        };
+
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+      }, [historyIndex, history]);
+
+      // Inicializar historial con el estado inicial
+      useEffect(() => {
+        if (history.length === 0) {
+          setHistory([JSON.parse(JSON.stringify(tasks))]);
+          setHistoryIndex(0);
+        }
+      }, []);
+      // ====== FIN SISTEMA DE HISTORIAL ======
+
+      const [selectedMonth, setSelectedMonth] = useState(() => {
+        const saved = localStorage.getItem('gestorFilters');
+        if (saved) {
+          try {
+            const filters = JSON.parse(saved);
+            return filters.selectedMonth || 'Enero';
+          } catch (e) {
+            return 'Enero';
+          }
+        }
+        return 'Enero';
+      });
+
+      const [searchTerm, setSearchTerm] = useState(() => {
+        const saved = localStorage.getItem('gestorFilters');
+        if (saved) {
+          try {
+            const filters = JSON.parse(saved);
+            return filters.searchTerm || '';
+          } catch (e) {
+            return '';
+          }
+        }
+        return '';
+      });
+
+      const [filterEstado, setFilterEstado] = useState(() => {
+        const saved = localStorage.getItem('gestorFilters');
+        if (saved) {
+          try {
+            const filters = JSON.parse(saved);
+            // Migrar de formato antiguo (string) a nuevo (array)
+            if (filters.filterEstado) {
+              if (Array.isArray(filters.filterEstado)) {
+                return filters.filterEstado;
+              } else if (filters.filterEstado === 'todos') {
+                return ['todos'];
+              } else {
+                return [parseInt(filters.filterEstado)];
+              }
+            }
+            return ['todos'];
+          } catch (e) {
+            return ['todos'];
+          }
+        }
+        return ['todos'];
+      });
+
+      const [filterModelo, setFilterModelo] = useState(() => {
+        const saved = localStorage.getItem('gestorFilters');
+        if (saved) {
+          try {
+            const filters = JSON.parse(saved);
+            // Migrar de formato antiguo (string) a nuevo (array)
+            if (filters.filterModelo) {
+              if (Array.isArray(filters.filterModelo)) {
+                return filters.filterModelo;
+              } else if (filters.filterModelo === 'todos') {
+                return ['todos'];
+              } else {
+                return [filters.filterModelo];
+              }
+            }
+            return ['todos'];
+          } catch (e) {
+            return ['todos'];
+          }
+        }
+        return ['todos'];
+      });
+
+      const [filterPrioridad, setFilterPrioridad] = useState(() => {
+        const saved = localStorage.getItem('gestorFilters');
+        if (saved) {
+          try {
+            const filters = JSON.parse(saved);
+            // Migrar de formato antiguo (string) a nuevo (array)
+            if (filters.filterPrioridad) {
+              if (Array.isArray(filters.filterPrioridad)) {
+                return filters.filterPrioridad;
+              } else if (filters.filterPrioridad === 'todos') {
+                return ['todos'];
+              } else {
+                return [filters.filterPrioridad];
+              }
+            }
+            return ['todos'];
+          } catch (e) {
+            return ['todos'];
+          }
+        }
+        return ['todos'];
+      });
+
+      const [filterYear, setFilterYear] = useState(() => {
+        const saved = localStorage.getItem('gestorFilters');
+        if (saved) {
+          try {
+            const filters = JSON.parse(saved);
+            return filters.filterYear || 'todos';
+          } catch (e) {
+            return 'todos';
+          }
+        }
+        return 'todos';
+      });
+
+      const [viewMode, setViewMode] = useState(() => {
+        const saved = localStorage.getItem('gestorFilters');
+        if (saved) {
+          try {
+            const filters = JSON.parse(saved);
+            return filters.viewMode || 'lista';
+          } catch (e) {
+            return 'lista';
+          }
+        }
+        return 'lista';
+      });
+
+      // ====== SISTEMA DE ETIQUETAS ======
+      const [tags, setTags] = useState(() => {
+        const saved = localStorage.getItem('tagsData');
+        if (saved) {
+          try {
+            return JSON.parse(saved);
+          } catch (e) {
+            return {};
+          }
+        }
+        return {};
+      });
+
+      const [filterEtiqueta, setFilterEtiqueta] = useState('todos');
+      const [showTagManager, setShowTagManager] = useState(false);
+      const [showTaskTagsModal, setShowTaskTagsModal] = useState(false);
+      const [editingTaskForTags, setEditingTaskForTags] = useState(null);
+      // ====== FIN SISTEMA DE ETIQUETAS ======
+
+      const [editingTaskId, setEditingTaskId] = useState(null);
+      const [editingField, setEditingField] = useState(null);
+      
+      const [sortColumn, setSortColumn] = useState(null);
+      const [sortDirection, setSortDirection] = useState('asc');
+      
+      const [showAddClientModal, setShowAddClientModal] = useState(false);
+      const [showDeleteClientModal, setShowDeleteClientModal] = useState(false);
+      const [showAddYearModal, setShowAddYearModal] = useState(false);
+      const [showImportModal, setShowImportModal] = useState(false);
+      const [importFile, setImportFile] = useState(null);
+      const [showAddTaskModal, setShowAddTaskModal] = useState(false);
+      const [showManageMenu, setShowManageMenu] = useState(false);
+
+      useEffect(() => {
+        if (!isUndoingRef.current) {
+          localStorage.setItem('tasksDataV6', JSON.stringify(tasks));
+        }
+      }, [tasks]);
+
+      // Guardar etiquetas en localStorage
+      useEffect(() => {
+        localStorage.setItem('tagsData', JSON.stringify(tags));
+      }, [tags]);
+
+      useEffect(() => {
+        const filters = {
+          selectedMonth,
+          searchTerm,
+          filterEstado,
+          filterModelo,
+          filterPrioridad,
+          filterEtiqueta,
+          filterYear,
+          viewMode
+        };
+        localStorage.setItem('gestorFilters', JSON.stringify(filters));
+      }, [selectedMonth, searchTerm, filterEstado, filterModelo, filterPrioridad, filterEtiqueta, filterYear, viewMode]);
+
+      const availableYears = useMemo(() => {
+        const years = new Set();
+        Object.keys(tasks).forEach(monthName => {
+          const match = monthName.match(/\s(\d{4})$/);
+          if (match) {
+            years.add(match[1]);
+          } else {
+            years.add('2025');
+          }
+        });
+        return Array.from(years).sort();
+      }, [tasks]);
+
+      const filteredMonths = useMemo(() => {
+        if (filterYear === 'todos') {
+          return Object.keys(tasks);
+        }
+        return Object.keys(tasks).filter(monthName => {
+          const match = monthName.match(/\s(\d{4})$/);
+          if (match) {
+            return match[1] === filterYear;
+          }
+          return filterYear === '2025';
+        });
+      }, [tasks, filterYear]);
+
+      const allModels = useMemo(() => {
+        const models = new Set();
+        Object.values(tasks).forEach(monthTasks => {
+          monthTasks.forEach(task => {
+            if (task.Modelo) {
+              models.add(task.Modelo.toString());
+            }
+          });
+        });
+        return Array.from(models).sort();
+      }, [tasks]);
+
+      const allClients = useMemo(() => {
+        const clients = new Set();
+        Object.values(tasks).forEach(monthTasks => {
+          monthTasks.forEach(task => {
+            if (task['N.I.F. / C.I.F'] && task['Nombre / Razón Social']) {
+              clients.add(JSON.stringify({
+                nif: task['N.I.F. / C.I.F'],
+                nombre: task['Nombre / Razón Social']
+              }));
+            }
+          });
+        });
+        return Array.from(clients).map(c => JSON.parse(c)).sort((a, b) => a.nombre.localeCompare(b.nombre));
+      }, [tasks]);
+
+      const getEstadoInfo = (estado) => {
+        const estadoNum = estado === null || estado === undefined || isNaN(estado) ? 0 : Number(estado);
+        const estados = {
+          0: { name: '1. Inicial', color: 'bg-gray-300 text-gray-800 hover:bg-gray-400', Icon: Icons.Clock },
+          1: { name: '2. Solicitado', color: 'bg-sky-200 text-sky-800 hover:bg-sky-300', Icon: Icons.Send },
+          2: { name: '3. En Proceso', color: 'bg-blue-300 text-blue-900 hover:bg-blue-400', Icon: Icons.AlertCircle },
+          3: { name: '4. En Revisión', color: 'bg-orange-300 text-orange-900 hover:bg-orange-400', Icon: Icons.FileText },
+          4: { name: '5. Preparado', color: 'bg-lime-300 text-lime-900 hover:bg-lime-400', Icon: Icons.CheckCircle },
+          5: { name: '6. Presentado', color: 'bg-green-400 text-green-950 hover:bg-green-500', Icon: Icons.CheckCircle },
+          6: { name: '7. No Presenta', color: 'bg-slate-400 text-slate-900 hover:bg-slate-500', Icon: Icons.Ban },
+          7: { name: '8. Enviado', color: 'bg-purple-300 text-purple-900 hover:bg-purple-400', Icon: Icons.Send }
+        };
+        return estados[estadoNum] || estados[0];
+      };
+
+      const getPrioridadInfo = (prioridad) => {
+        const prioridades = {
+          'urgente': { name: '🔴 Urgente', color: 'bg-red-500 text-white hover:bg-red-600', sortOrder: 0 },
+          'alta': { name: '🟠 Alta', color: 'bg-orange-500 text-white hover:bg-orange-600', sortOrder: 1 },
+          'media': { name: '🟡 Media', color: 'bg-yellow-400 text-gray-900 hover:bg-yellow-500', sortOrder: 2 },
+          'baja': { name: '🟢 Baja', color: 'bg-green-500 text-white hover:bg-green-600', sortOrder: 3 },
+          'sin': { name: '⚪ Sin prioridad', color: 'bg-gray-200 text-gray-700 hover:bg-gray-300', sortOrder: 4 }
+        };
+        return prioridades[prioridad] || prioridades['sin'];
+      };
+
+      // ====== FUNCIONES DE GESTIÓN DE ETIQUETAS ======
+      const createTag = (name, color) => {
+        const tagId = 'tag-' + Date.now();
+        setTags(prev => ({
+          ...prev,
+          [tagId]: { id: tagId, name, color }
+        }));
+        return tagId;
+      };
+
+      const updateTag = (tagId, name, color) => {
+        setTags(prev => ({
+          ...prev,
+          [tagId]: { ...prev[tagId], name, color }
+        }));
+      };
+
+      const deleteTag = (tagId) => {
+        // Eliminar etiqueta de todas las tareas
+        saveToHistory(tasks);
+        setTasks(prevTasks => {
+          const newTasks = { ...prevTasks };
+          Object.keys(newTasks).forEach(month => {
+            newTasks[month] = newTasks[month].map(task => ({
+              ...task,
+              ETIQUETAS: (task.ETIQUETAS || []).filter(t => t !== tagId)
+            }));
+          });
+          return newTasks;
+        });
+        
+        // Eliminar de la lista de etiquetas
+        setTags(prev => {
+          const newTags = { ...prev };
+          delete newTags[tagId];
+          return newTags;
+        });
+      };
+
+      const addTagToTask = (monthName, taskIndex, tagId) => {
+        saveToHistory(tasks);
+        setTasks(prevTasks => {
+          const newTasks = { ...prevTasks };
+          newTasks[monthName] = [...newTasks[monthName]];
+          
+          // Añadir etiqueta al mes actual
+          const currentTags = newTasks[monthName][taskIndex].ETIQUETAS || [];
+          if (!currentTags.includes(tagId)) {
+            newTasks[monthName][taskIndex] = {
+              ...newTasks[monthName][taskIndex],
+              ETIQUETAS: [...currentTags, tagId]
+            };
+            
+            // PROPAGACIÓN: Añadir etiqueta a meses futuros
+            const currentTask = newTasks[monthName][taskIndex];
+            const currentNIF = currentTask['N.I.F. / C.I.F'];
+            const currentModelo = currentTask.Modelo;
+            
+            const monthOrder = [
+              'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+              'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+            ];
+            
+            const compareMonths = (month1, month2) => {
+              const match1 = month1.match(/^(\w+)(?:\s(\d{4}))?$/);
+              const match2 = month2.match(/^(\w+)(?:\s(\d{4}))?$/);
+              
+              const monthName1 = match1[1];
+              const year1 = match1[2] ? parseInt(match1[2]) : 2025;
+              
+              const monthName2 = match2[1];
+              const year2 = match2[2] ? parseInt(match2[2]) : 2025;
+              
+              if (year1 !== year2) return year1 - year2;
+              
+              const monthIndex1 = monthOrder.indexOf(monthName1);
+              const monthIndex2 = monthOrder.indexOf(monthName2);
+              
+              return monthIndex1 - monthIndex2;
+            };
+            
+            const allMonths = Object.keys(newTasks).sort(compareMonths);
+            const currentMonthIndex = allMonths.indexOf(monthName);
+            
+            // Propagar a todos los meses posteriores
+            for (let i = currentMonthIndex + 1; i < allMonths.length; i++) {
+              const futureMonth = allMonths[i];
+              
+              newTasks[futureMonth].forEach((task, idx) => {
+                if (task['N.I.F. / C.I.F'] === currentNIF && task.Modelo === currentModelo) {
+                  newTasks[futureMonth] = [...newTasks[futureMonth]];
+                  const futureTags = newTasks[futureMonth][idx].ETIQUETAS || [];
+                  if (!futureTags.includes(tagId)) {
+                    newTasks[futureMonth][idx] = {
+                      ...newTasks[futureMonth][idx],
+                      ETIQUETAS: [...futureTags, tagId]
+                    };
+                  }
+                }
+              });
+            }
+          }
+          return newTasks;
+        });
+      };
+
+      const removeTagFromTask = (monthName, taskIndex, tagId) => {
+        saveToHistory(tasks);
+        setTasks(prevTasks => {
+          const newTasks = { ...prevTasks };
+          newTasks[monthName] = [...newTasks[monthName]];
+          
+          // Eliminar etiqueta del mes actual
+          const currentTags = newTasks[monthName][taskIndex].ETIQUETAS || [];
+          newTasks[monthName][taskIndex] = {
+            ...newTasks[monthName][taskIndex],
+            ETIQUETAS: currentTags.filter(t => t !== tagId)
+          };
+          
+          // PROPAGACIÓN: Eliminar etiqueta de meses futuros
+          const currentTask = newTasks[monthName][taskIndex];
+          const currentNIF = currentTask['N.I.F. / C.I.F'];
+          const currentModelo = currentTask.Modelo;
+          
+          const monthOrder = [
+            'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+            'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+          ];
+          
+          const compareMonths = (month1, month2) => {
+            const match1 = month1.match(/^(\w+)(?:\s(\d{4}))?$/);
+            const match2 = month2.match(/^(\w+)(?:\s(\d{4}))?$/);
+            
+            const monthName1 = match1[1];
+            const year1 = match1[2] ? parseInt(match1[2]) : 2025;
+            
+            const monthName2 = match2[1];
+            const year2 = match2[2] ? parseInt(match2[2]) : 2025;
+            
+            if (year1 !== year2) return year1 - year2;
+            
+            const monthIndex1 = monthOrder.indexOf(monthName1);
+            const monthIndex2 = monthOrder.indexOf(monthName2);
+            
+            return monthIndex1 - monthIndex2;
+          };
+          
+          const allMonths = Object.keys(newTasks).sort(compareMonths);
+          const currentMonthIndex = allMonths.indexOf(monthName);
+          
+          // Propagar eliminación a todos los meses posteriores
+          for (let i = currentMonthIndex + 1; i < allMonths.length; i++) {
+            const futureMonth = allMonths[i];
+            
+            newTasks[futureMonth].forEach((task, idx) => {
+              if (task['N.I.F. / C.I.F'] === currentNIF && task.Modelo === currentModelo) {
+                newTasks[futureMonth] = [...newTasks[futureMonth]];
+                const futureTags = newTasks[futureMonth][idx].ETIQUETAS || [];
+                newTasks[futureMonth][idx] = {
+                  ...newTasks[futureMonth][idx],
+                  ETIQUETAS: futureTags.filter(t => t !== tagId)
+                };
+              }
+            });
+          }
+          
+          return newTasks;
+        });
+      };
+
+      const getTagColor = (color) => {
+        const colors = {
+          'red': 'bg-red-500 text-white',
+          'orange': 'bg-orange-500 text-white',
+          'yellow': 'bg-yellow-400 text-gray-900',
+          'green': 'bg-green-500 text-white',
+          'blue': 'bg-blue-500 text-white',
+          'indigo': 'bg-indigo-500 text-white',
+          'purple': 'bg-purple-500 text-white',
+          'pink': 'bg-pink-500 text-white',
+          'gray': 'bg-gray-500 text-white'
+        };
+        return colors[color] || colors['gray'];
+      };
+      // ====== FIN FUNCIONES DE GESTIÓN DE ETIQUETAS ======
+
+      const updateTaskField = (monthName, taskIndex, field, value) => {
+        saveToHistory(tasks); // Guardar estado antes del cambio
+        
+        setTasks(prevTasks => {
+          const newTasks = { ...prevTasks };
+          
+          if (!newTasks[monthName] || !newTasks[monthName][taskIndex]) {
+            return prevTasks;
+          }
+          
+          newTasks[monthName] = [...newTasks[monthName]];
+          newTasks[monthName][taskIndex] = {
+            ...newTasks[monthName][taskIndex],
+            [field]: value
+          };
+          
+          if (field === 'OBSERVACIONES') {
+            const currentTask = newTasks[monthName][taskIndex];
+            const currentNIF = currentTask['N.I.F. / C.I.F'];
+            const currentModelo = currentTask.Modelo;
+            
+            const monthOrder = [
+              'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+              'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+            ];
+            
+            const compareMonths = (month1, month2) => {
+              const match1 = month1.match(/^(\w+)(?:\s(\d{4}))?$/);
+              const match2 = month2.match(/^(\w+)(?:\s(\d{4}))?$/);
+              
+              const monthName1 = match1[1];
+              const year1 = match1[2] ? parseInt(match1[2]) : 2025;
+              
+              const monthName2 = match2[1];
+              const year2 = match2[2] ? parseInt(match2[2]) : 2025;
+              
+              if (year1 !== year2) return year1 - year2;
+              
+              const monthIndex1 = monthOrder.indexOf(monthName1);
+              const monthIndex2 = monthOrder.indexOf(monthName2);
+              
+              return monthIndex1 - monthIndex2;
+            };
+            
+            const allMonths = Object.keys(newTasks).sort(compareMonths);
+            const currentMonthIndex = allMonths.indexOf(monthName);
+            
+            for (let i = currentMonthIndex + 1; i < allMonths.length; i++) {
+              const futureMonth = allMonths[i];
+              
+              newTasks[futureMonth].forEach((task, idx) => {
+                if (task['N.I.F. / C.I.F'] === currentNIF && task.Modelo === currentModelo) {
+                  newTasks[futureMonth] = [...newTasks[futureMonth]];
+                  newTasks[futureMonth][idx] = {
+                    ...newTasks[futureMonth][idx],
+                    OBSERVACIONES: value
+                  };
+                }
+              });
+            }
+          }
+          
+          return newTasks;
+        });
+        setEditingTaskId(null);
+        setEditingField(null);
+      };
+
+      const handleSort = (column) => {
+        if (sortColumn === column) {
+          setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc');
+        } else {
+          setSortColumn(column);
+          setSortDirection('asc');
+        }
+      };
+
+      const filteredTasks = useMemo(() => {
+        if (!tasks || !tasks[selectedMonth]) return [];
+        
+        const monthTasks = tasks[selectedMonth];
+        let filtered = monthTasks.map((task, index) => ({ ...task, originalIndex: index })).filter(task => {
+          const matchesSearch = !searchTerm || 
+            (task['Nombre / Razón Social'] && task['Nombre / Razón Social'].toLowerCase().includes(searchTerm.toLowerCase())) ||
+            (task['N.I.F. / C.I.F'] && task['N.I.F. / C.I.F'].toString().toLowerCase().includes(searchTerm.toLowerCase()));
+          
+          const estadoNum = task.ESTADO === null || task.ESTADO === undefined || isNaN(task.ESTADO) ? 0 : Number(task.ESTADO);
+          const matchesEstado = filterEstado.includes('todos') || filterEstado.includes(estadoNum);
+          
+          const matchesModelo = filterModelo.includes('todos') || 
+            (task.Modelo && filterModelo.includes(task.Modelo.toString()));
+          
+          const matchesPrioridad = filterPrioridad.includes('todos') ||
+            filterPrioridad.includes(task.PRIORIDAD || 'sin');
+          
+          const matchesEtiqueta = filterEtiqueta === 'todos' ||
+            (task.ETIQUETAS && task.ETIQUETAS.includes(filterEtiqueta));
+          
+          return matchesSearch && matchesEstado && matchesModelo && matchesPrioridad && matchesEtiqueta;
+        });
+
+        if (sortColumn) {
+          filtered = [...filtered].sort((a, b) => {
+            let aValue, bValue;
+
+            switch (sortColumn) {
+              case 'cliente':
+                aValue = (a['Nombre / Razón Social'] || '').toLowerCase();
+                bValue = (b['Nombre / Razón Social'] || '').toLowerCase();
+                break;
+              case 'nif':
+                aValue = (a['N.I.F. / C.I.F'] || '').toString().toLowerCase();
+                bValue = (b['N.I.F. / C.I.F'] || '').toString().toLowerCase();
+                break;
+              case 'modelo':
+                aValue = (a.Modelo || '').toString().toLowerCase();
+                bValue = (b.Modelo || '').toString().toLowerCase();
+                break;
+              case 'fecha':
+                aValue = a['Fecha Presentación'] || '';
+                bValue = b['Fecha Presentación'] || '';
+                if (!aValue && !bValue) return 0;
+                if (!aValue) return 1;
+                if (!bValue) return -1;
+                break;
+              case 'estado':
+                aValue = a.ESTADO === null || a.ESTADO === undefined || isNaN(a.ESTADO) ? 0 : Number(a.ESTADO);
+                bValue = b.ESTADO === null || b.ESTADO === undefined || isNaN(b.ESTADO) ? 0 : Number(b.ESTADO);
+                break;
+              case 'prioridad':
+                aValue = getPrioridadInfo(a.PRIORIDAD || 'sin').sortOrder;
+                bValue = getPrioridadInfo(b.PRIORIDAD || 'sin').sortOrder;
+                break;
+              case 'observaciones':
+                aValue = (a.OBSERVACIONES || '').toLowerCase();
+                bValue = (b.OBSERVACIONES || '').toLowerCase();
+                break;
+              default:
+                return 0;
+            }
+
+            let comparison = 0;
+            if (aValue < bValue) comparison = -1;
+            if (aValue > bValue) comparison = 1;
+
+            return sortDirection === 'asc' ? comparison : -comparison;
+          });
+        }
+
+        return filtered;
+      }, [tasks, selectedMonth, searchTerm, filterEstado, filterModelo, filterPrioridad, filterEtiqueta, sortColumn, sortDirection]);
+
+      const stats = useMemo(() => {
+        if (filteredTasks.length === 0) return { total: 0, pendientes: 0, enProceso: 0, revision: 0, completadas: 0, aprobado: 0, presentado: 0, noPresenta: 0, enviado: 0, progreso: 0 };
+        
+        const total = filteredTasks.length;
+        const pendientes = filteredTasks.filter(t => Number(t.ESTADO || 0) === 0).length;
+        const enProceso = filteredTasks.filter(t => Number(t.ESTADO) === 1).length;
+        const revision = filteredTasks.filter(t => Number(t.ESTADO) === 2).length;
+        const completadas = filteredTasks.filter(t => Number(t.ESTADO) === 3).length;
+        const aprobado = filteredTasks.filter(t => Number(t.ESTADO) === 4).length;
+        const presentado = filteredTasks.filter(t => Number(t.ESTADO) === 5).length;
+        const noPresenta = filteredTasks.filter(t => Number(t.ESTADO) === 6).length;
+        const enviado = filteredTasks.filter(t => Number(t.ESTADO) === 7).length;
+        const finalizadas = completadas + presentado + enviado + noPresenta;
+        const progreso = total > 0 ? Math.round((finalizadas / total) * 100) : 0;
+        
+        return { total, pendientes, enProceso, revision, completadas, aprobado, presentado, noPresenta, enviado, progreso };
+      }, [filteredTasks]);
+
+      const statsByModel = useMemo(() => {
+        if (filteredTasks.length === 0) return {};
+        
+        const modelStats = {};
+        
+        filteredTasks.forEach(task => {
+          const modelo = task.Modelo || 'Sin modelo';
+          if (!modelStats[modelo]) {
+            modelStats[modelo] = {
+              total: 0,
+              completadas: 0,
+              presentado: 0,
+              enviado: 0,
+              noPresenta: 0,
+              finalizadas: 0,
+              progreso: 0
+            };
+          }
+          
+          modelStats[modelo].total++;
+          const estado = Number(task.ESTADO || 0);
+          
+          if (estado === 3) modelStats[modelo].completadas++;
+          if (estado === 5) modelStats[modelo].presentado++;
+          if (estado === 7) modelStats[modelo].enviado++;
+          if (estado === 6) modelStats[modelo].noPresenta++;
+          
+          if (estado === 3 || estado === 5 || estado === 7 || estado === 6) {
+            modelStats[modelo].finalizadas++;
+          }
+        });
+        
+        Object.keys(modelStats).forEach(modelo => {
+          const stats = modelStats[modelo];
+          stats.progreso = stats.total > 0 ? Math.round((stats.finalizadas / stats.total) * 100) : 0;
+        });
+        
+        return modelStats;
+      }, [filteredTasks]);
+
+      const globalStats = useMemo(() => {
+        if (!tasks) return { totalTasks: 0, totalFiltered: 0, topClients: [], monthlyTasks: {}, pendientes: 0, completadas: 0, progreso: 0 };
+        
+        let totalTasks = 0;
+        const clientTasks = {};
+        const monthlyTasks = {};
+        let allPendientes = 0;
+        let allCompletadas = 0;
+        
+        const monthsToShow = filterYear === 'todos' 
+          ? Object.keys(tasks)
+          : filteredMonths;
+        
+        monthsToShow.forEach(month => {
+          if (tasks[month]) {
+            const monthTasks = tasks[month];
+            totalTasks += monthTasks.length;
+            monthlyTasks[month] = monthTasks.length;
+            
+            monthTasks.forEach(task => {
+              const client = task['Nombre / Razón Social'];
+              if (client) {
+                clientTasks[client] = (clientTasks[client] || 0) + 1;
+              }
+              
+              const estado = Number(task.ESTADO || 0);
+              if (estado === 0) allPendientes++;
+              if (estado === 3 || estado === 5 || estado === 7 || estado === 6) allCompletadas++;
+            });
+          }
+        });
+        
+        const topClients = Object.entries(clientTasks)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5);
+        
+        const progreso = totalTasks > 0 ? Math.round((allCompletadas / totalTasks) * 100) : 0;
+        
+        return { 
+          totalTasks, 
+          totalFiltered: filteredTasks.length,
+          topClients, 
+          monthlyTasks,
+          pendientes: allPendientes,
+          completadas: allCompletadas,
+          progreso
+        };
+      }, [tasks, filterYear, filteredMonths, filteredTasks]);
+
+      const addSingleTask = (taskData) => {
+        saveToHistory(tasks); // Guardar estado antes del cambio
+        
+        setTasks(prevTasks => {
+          const newTasks = { ...prevTasks };
+          
+          if (newTasks[taskData.month]) {
+            const newTask = {
+              'N.I.F. / C.I.F': taskData.nif,
+              'Nombre / Razón Social': taskData.nombre,
+              'Modelo': taskData.modelo,
+              'Fecha Presentación': taskData.fecha || null,
+              'Trimestre': taskData.trimestre || 'Mensual',
+              'ESTADO': 0,
+              'PRIORIDAD': taskData.prioridad || 'sin',
+              'ETIQUETAS': [],
+              'OBSERVACIONES': taskData.observaciones || null,
+              'IAE': null,
+              'BASE IPSI': null,
+              'IPSI': null,
+              'BASE RET. ': null,
+              'RETE.': null,
+              'MAS': null,
+              'MAS.1': null,
+              'MAS.2': null,
+              'MAS.3': null,
+              'MAS.4': null,
+              'MAS.5': null,
+              'MAS.6': null,
+              'MAS.7': null,
+              'MAS.8': null
+            };
+            newTasks[taskData.month] = [...newTasks[taskData.month], newTask];
+          }
+          
+          return newTasks;
+        });
+      };
+
+      const addClient = (clientData) => {
+        saveToHistory(tasks); // Guardar estado antes del cambio
+        
+        setTasks(prevTasks => {
+          const newTasks = { ...prevTasks };
+          
+          clientData.months.forEach(month => {
+            if (newTasks[month]) {
+              clientData.models.forEach(modelo => {
+                const newTask = {
+                  'N.I.F. / C.I.F': clientData.nif,
+                  'Nombre / Razón Social': clientData.nombre,
+                  'Modelo': modelo,
+                  'Fecha Presentación': null,
+                  'Trimestre': clientData.trimestre || 'Mensual',
+                  'ESTADO': 0,
+                  'PRIORIDAD': 'sin',
+                  'ETIQUETAS': [],
+                  'OBSERVACIONES': null,
+                  'IAE': null,
+                  'BASE IPSI': null,
+                  'IPSI': null,
+                  'BASE RET. ': null,
+                  'RETE.': null,
+                  'MAS': null,
+                  'MAS.1': null,
+                  'MAS.2': null,
+                  'MAS.3': null,
+                  'MAS.4': null,
+                  'MAS.5': null,
+                  'MAS.6': null,
+                  'MAS.7': null,
+                  'MAS.8': null
+                };
+                newTasks[month] = [...newTasks[month], newTask];
+              });
+            }
+          });
+          
+          return newTasks;
+        });
+      };
+
+      const deleteClient = (nif) => {
+        if (confirm(`¿Estás seguro de eliminar todas las tareas del cliente con NIF ${nif}?`)) {
+          saveToHistory(tasks); // Guardar estado antes del cambio
+          
+          setTasks(prevTasks => {
+            const newTasks = { ...prevTasks };
+            
+            Object.keys(newTasks).forEach(month => {
+              newTasks[month] = newTasks[month].filter(task => task['N.I.F. / C.I.F'] !== nif);
+            });
+            
+            return newTasks;
+          });
+          alert('✅ Cliente eliminado exitosamente');
+        }
+      };
+
+      const createNewYear = (newYear) => {
+        saveToHistory(tasks); // Guardar estado antes del cambio
+        
+        const currentMonths = Object.keys(tasks).filter(m => !m.match(/\s\d{4}$/));
+        
+        setTasks(prevTasks => {
+          const newTasks = { ...prevTasks };
+          
+          currentMonths.forEach(month => {
+            const newMonthName = `${month} ${newYear}`;
+            newTasks[newMonthName] = prevTasks[month].map(task => ({
+              ...task,
+              ESTADO: 0,
+              'Fecha Presentación': null,
+              OBSERVACIONES: null
+            }));
+          });
+          
+          return newTasks;
+        });
+        
+        alert(`✅ Año ${newYear} creado exitosamente con ${currentMonths.length} meses`);
+      };
+
+      const resetData = () => {
+        if (confirm('¿Estás seguro de que quieres restaurar los datos originales? Se perderán todos los cambios.')) {
+          saveToHistory(tasks); // Guardar estado antes del cambio
+          
+          setTasks(INITIAL_DATA);
+          localStorage.setItem('tasksDataV6', JSON.stringify(INITIAL_DATA));
+          alert('✅ Datos restaurados exitosamente');
+        }
+      };
+
+      const exportData = () => {
+        const exportObject = {
+          tasks: tasks,
+          tags: tags,
+          exportDate: new Date().toISOString(),
+          version: 'V17'
+        };
+        const dataStr = JSON.stringify(exportObject, null, 2);
+        const dataBlob = new Blob([dataStr], { type: 'application/json' });
+        const url = URL.createObjectURL(dataBlob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'tareas_export_' + new Date().toISOString().split('T')[0] + '.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 100);
+      };
+
+      const importData = (file) => {
+        if (!file) {
+          alert('Por favor selecciona un archivo');
+          return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          try {
+            const importedData = JSON.parse(e.target.result);
+            
+            saveToHistory(tasks); // Guardar estado antes del cambio
+            
+            // Soportar formato antiguo (solo tareas) y nuevo (tareas + etiquetas)
+            if (importedData.tasks && importedData.tags) {
+              setTasks(importedData.tasks);
+              setTags(importedData.tags);
+              localStorage.setItem('tasksDataV6', JSON.stringify(importedData.tasks));
+              localStorage.setItem('tagsData', JSON.stringify(importedData.tags));
+            } else {
+              // Formato antiguo, solo tareas
+              setTasks(importedData);
+              localStorage.setItem('tasksDataV6', JSON.stringify(importedData));
+            }
+            
+            setShowImportModal(false);
+            setImportFile(null);
+            alert('✅ Datos importados exitosamente');
+          } catch (error) {
+            alert('❌ Error al importar: Archivo JSON inválido');
+          }
+        };
+        reader.readAsText(file);
+      };
+
+      // Modales
+      const AddTaskModal = () => {
+        const [taskData, setTaskData] = useState({
+          month: selectedMonth,
+          nif: '',
+          nombre: '',
+          modelo: '',
+          fecha: '',
+          trimestre: 'Mensual',
+          prioridad: 'sin',
+          observaciones: ''
+        });
+
+        const handleSubmit = () => {
+          if (!taskData.nif || !taskData.nombre || !taskData.modelo) {
+            alert('Por favor completa NIF, Nombre y Modelo');
+            return;
+          }
+          addSingleTask(taskData);
+          setShowAddTaskModal(false);
+          alert('✅ Tarea añadida exitosamente');
+        };
+
+        return (
+          <div className="fixed inset-0 modal-overlay flex items-center justify-center z-50">
+            <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold text-gray-800">➕ Añadir Tarea Individual</h2>
+                <button onClick={() => setShowAddTaskModal(false)} className="text-gray-500 hover:text-gray-700">
+                  <Icons.X />
+                </button>
+              </div>
+              
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Mes</label>
+                  <select 
+                    value={taskData.month}
+                    onChange={(e) => setTaskData({...taskData, month: e.target.value})}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                  >
+                    {filteredMonths.map(month => (
+                      <option key={month} value={month}>{month}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">NIF/CIF *</label>
+                  <input
+                    type="text"
+                    value={taskData.nif}
+                    onChange={(e) => setTaskData({...taskData, nif: e.target.value})}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    placeholder="12345678A"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Nombre/Razón Social *</label>
+                  <input
+                    type="text"
+                    value={taskData.nombre}
+                    onChange={(e) => setTaskData({...taskData, nombre: e.target.value})}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    placeholder="Nombre del cliente"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Modelo *</label>
+                  <input
+                    type="text"
+                    value={taskData.modelo}
+                    onChange={(e) => setTaskData({...taskData, modelo: e.target.value})}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    placeholder="Ej: 303, 111, Bancos"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Fecha Presentación</label>
+                  <input
+                    type="date"
+                    value={taskData.fecha}
+                    onChange={(e) => setTaskData({...taskData, fecha: e.target.value})}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Prioridad</label>
+                  <select
+                    value={taskData.prioridad}
+                    onChange={(e) => setTaskData({...taskData, prioridad: e.target.value})}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                  >
+                    <option value="sin">⚪ Sin prioridad</option>
+                    <option value="baja">🟢 Baja</option>
+                    <option value="media">🟡 Media</option>
+                    <option value="alta">🟠 Alta</option>
+                    <option value="urgente">🔴 Urgente</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Observaciones</label>
+                  <textarea
+                    value={taskData.observaciones}
+                    onChange={(e) => setTaskData({...taskData, observaciones: e.target.value})}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    rows="3"
+                    placeholder="Notas adicionales..."
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 mt-6">
+                <button
+                  onClick={handleSubmit}
+                  className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-medium"
+                >
+                  ✅ Añadir Tarea
+                </button>
+                <button
+                  onClick={() => setShowAddTaskModal(false)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 font-medium"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      const AddClientModal = () => {
+        const [clientData, setClientData] = useState({
+          nif: '',
+          nombre: '',
+          models: [],
+          months: [],
+          trimestre: 'Mensual'
+        });
+
+        const [selectedModel, setSelectedModel] = useState('');
+
+        const addModel = () => {
+          if (selectedModel && !clientData.models.includes(selectedModel)) {
+            setClientData({
+              ...clientData,
+              models: [...clientData.models, selectedModel]
+            });
+            setSelectedModel('');
+          }
+        };
+
+        const removeModel = (modelo) => {
+          setClientData({
+            ...clientData,
+            models: clientData.models.filter(m => m !== modelo)
+          });
+        };
+
+        const toggleMonth = (month) => {
+          if (clientData.months.includes(month)) {
+            setClientData({
+              ...clientData,
+              months: clientData.months.filter(m => m !== month)
+            });
+          } else {
+            setClientData({
+              ...clientData,
+              months: [...clientData.months, month]
+            });
+          }
+        };
+
+        const selectAllMonths = () => {
+          setClientData({
+            ...clientData,
+            months: filteredMonths
+          });
+        };
+
+        const clearAllMonths = () => {
+          setClientData({
+            ...clientData,
+            months: []
+          });
+        };
+
+        const handleSubmit = () => {
+          if (!clientData.nif || !clientData.nombre) {
+            alert('Por favor completa NIF y Nombre');
+            return;
+          }
+          if (clientData.models.length === 0) {
+            alert('Por favor añade al menos un modelo');
+            return;
+          }
+          if (clientData.months.length === 0) {
+            alert('Por favor selecciona al menos un mes');
+            return;
+          }
+
+          addClient(clientData);
+          setShowAddClientModal(false);
+          alert(`✅ Cliente añadido exitosamente en ${clientData.months.length} meses con ${clientData.models.length} modelos`);
+        };
+
+        return (
+          <div className="fixed inset-0 modal-overlay flex items-center justify-center z-50">
+            <div className="bg-white rounded-lg p-6 max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold text-gray-800">👤 Añadir Cliente</h2>
+                <button onClick={() => setShowAddClientModal(false)} className="text-gray-500 hover:text-gray-700">
+                  <Icons.X />
+                </button>
+              </div>
+              
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">NIF/CIF *</label>
+                    <input
+                      type="text"
+                      value={clientData.nif}
+                      onChange={(e) => setClientData({...clientData, nif: e.target.value})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      placeholder="12345678A"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Trimestre</label>
+                    <select
+                      value={clientData.trimestre}
+                      onChange={(e) => setClientData({...clientData, trimestre: e.target.value})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    >
+                      <option>Mensual</option>
+                      <option>T1</option>
+                      <option>T2</option>
+                      <option>T3</option>
+                      <option>T4</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Nombre/Razón Social *</label>
+                  <input
+                    type="text"
+                    value={clientData.nombre}
+                    onChange={(e) => setClientData({...clientData, nombre: e.target.value})}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    placeholder="Nombre del cliente"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Modelos *</label>
+                  <div className="flex gap-2 mb-2">
+                    <input
+                      type="text"
+                      value={selectedModel}
+                      onChange={(e) => setSelectedModel(e.target.value)}
+                      onKeyPress={(e) => e.key === 'Enter' && addModel()}
+                      className="flex-1 px-3 py-2 border border-gray-300 rounded-lg"
+                      placeholder="Ej: 303, 111, Bancos"
+                    />
+                    <button
+                      onClick={addModel}
+                      className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+                    >
+                      Añadir
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {clientData.models.map(modelo => (
+                      <span key={modelo} className="inline-flex items-center gap-1 px-3 py-1 bg-blue-100 text-blue-800 rounded-full text-sm">
+                        {modelo}
+                        <button onClick={() => removeModel(modelo)} className="hover:text-blue-600">
+                          <Icons.X />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between items-center mb-2">
+                    <label className="block text-sm font-medium text-gray-700">Meses *</label>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={selectAllMonths}
+                        className="text-xs px-2 py-1 bg-green-100 text-green-700 rounded hover:bg-green-200"
+                      >
+                        Todos
+                      </button>
+                      <button
+                        onClick={clearAllMonths}
+                        className="text-xs px-2 py-1 bg-red-100 text-red-700 rounded hover:bg-red-200"
+                      >
+                        Limpiar
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 max-h-48 overflow-y-auto border border-gray-200 rounded-lg p-3">
+                    {filteredMonths.map(month => (
+                      <label key={month} className="flex items-center gap-2 cursor-pointer hover:bg-gray-50 p-1 rounded">
+                        <input
+                          type="checkbox"
+                          checked={clientData.months.includes(month)}
+                          onChange={() => toggleMonth(month)}
+                          className="rounded"
+                        />
+                        <span className="text-sm">{month}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <p className="text-xs text-gray-500 mt-1">
+                    {clientData.months.length} meses seleccionados
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex gap-2 mt-6">
+                <button
+                  onClick={handleSubmit}
+                  className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-medium"
+                >
+                  ✅ Añadir Cliente
+                </button>
+                <button
+                  onClick={() => setShowAddClientModal(false)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 font-medium"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      const DeleteClientModal = () => {
+        const [selectedNIF, setSelectedNIF] = useState('');
+
+        return (
+          <div className="fixed inset-0 modal-overlay flex items-center justify-center z-50">
+            <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold text-red-600">🗑️ Eliminar Cliente</h2>
+                <button onClick={() => setShowDeleteClientModal(false)} className="text-gray-500 hover:text-gray-700">
+                  <Icons.X />
+                </button>
+              </div>
+              
+              <div className="mb-4">
+                <label className="block text-sm font-medium text-gray-700 mb-2">Seleccionar Cliente</label>
+                <select
+                  value={selectedNIF}
+                  onChange={(e) => setSelectedNIF(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                >
+                  <option value="">-- Seleccionar --</option>
+                  {allClients.map(client => (
+                    <option key={client.nif} value={client.nif}>
+                      {client.nombre} ({client.nif})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="bg-red-50 border border-red-200 rounded-lg p-3 mb-4">
+                <p className="text-sm text-red-700">
+                  ⚠️ Esta acción eliminará TODAS las tareas de este cliente en TODOS los meses. No se puede deshacer.
+                </p>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    if (selectedNIF) {
+                      deleteClient(selectedNIF);
+                      setShowDeleteClientModal(false);
+                    } else {
+                      alert('Por favor selecciona un cliente');
+                    }
+                  }}
+                  className="flex-1 bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700 font-medium"
+                >
+                  🗑️ Eliminar Cliente
+                </button>
+                <button
+                  onClick={() => setShowDeleteClientModal(false)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 font-medium"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      const AddYearModal = () => {
+        const [newYear, setNewYear] = useState(new Date().getFullYear() + 1);
+
+        return (
+          <div className="fixed inset-0 modal-overlay flex items-center justify-center z-50">
+            <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold text-gray-800">📅 Crear Nuevo Año</h2>
+                <button onClick={() => setShowAddYearModal(false)} className="text-gray-500 hover:text-gray-700">
+                  <Icons.X />
+                </button>
+              </div>
+              
+              <div className="mb-4">
+                <label className="block text-sm font-medium text-gray-700 mb-2">Año</label>
+                <input
+                  type="number"
+                  value={newYear}
+                  onChange={(e) => setNewYear(parseInt(e.target.value))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                  min="2025"
+                  max="2030"
+                />
+              </div>
+
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 mb-4">
+                <p className="text-sm text-blue-700">
+                  ℹ️ Se duplicarán todos los clientes y modelos del año 2025 (meses sin año). Los estados y fechas se resetearán.
+                </p>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    createNewYear(newYear);
+                    setShowAddYearModal(false);
+                  }}
+                  className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-medium"
+                >
+                  ✅ Crear Año {newYear}
+                </button>
+                <button
+                  onClick={() => setShowAddYearModal(false)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 font-medium"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      const ImportModal = () => {
+        return (
+          <div className="fixed inset-0 modal-overlay flex items-center justify-center z-50">
+            <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold text-gray-800">📤 Importar Datos</h2>
+                <button onClick={() => { setShowImportModal(false); setImportFile(null); }} className="text-gray-500 hover:text-gray-700">
+                  <Icons.X />
+                </button>
+              </div>
+              
+              <div className="mb-4">
+                <label className="block text-sm font-medium text-gray-700 mb-2">Seleccionar archivo JSON</label>
+                <input
+                  type="file"
+                  accept=".json"
+                  onChange={(e) => setImportFile(e.target.files[0])}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                />
+              </div>
+
+              <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 mb-4">
+                <p className="text-sm text-yellow-700">
+                  ⚠️ Importar reemplazará todos los datos actuales. Considera exportar primero como respaldo.
+                </p>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  onClick={() => importData(importFile)}
+                  className="flex-1 bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-medium"
+                >
+                  📤 Importar
+                </button>
+                <button
+                  onClick={() => { setShowImportModal(false); setImportFile(null); }}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 font-medium"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // Modal Gestor de Etiquetas
+      const TagManagerModal = () => {
+        const [newTagName, setNewTagName] = useState('');
+        const [newTagColor, setNewTagColor] = useState('blue');
+        const [editingTag, setEditingTag] = useState(null);
+
+        const handleCreateTag = () => {
+          if (!newTagName.trim()) {
+            alert('Por favor ingresa un nombre para la etiqueta');
+            return;
+          }
+          createTag(newTagName.trim(), newTagColor);
+          setNewTagName('');
+          setNewTagColor('blue');
+        };
+
+        const handleUpdateTag = () => {
+          if (!editingTag || !newTagName.trim()) return;
+          updateTag(editingTag, newTagName.trim(), newTagColor);
+          setEditingTag(null);
+          setNewTagName('');
+          setNewTagColor('blue');
+        };
+
+        const startEdit = (tagId) => {
+          const tag = tags[tagId];
+          setEditingTag(tagId);
+          setNewTagName(tag.name);
+          setNewTagColor(tag.color);
+        };
+
+        const cancelEdit = () => {
+          setEditingTag(null);
+          setNewTagName('');
+          setNewTagColor('blue');
+        };
+
+        return (
+          <div className="fixed inset-0 modal-overlay flex items-center justify-center z-50">
+            <div className="bg-white rounded-lg p-6 max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold text-gray-800">🏷️ Gestor de Etiquetas</h2>
+                <button onClick={() => setShowTagManager(false)} className="text-gray-500 hover:text-gray-700">
+                  <Icons.X />
+                </button>
+              </div>
+
+              {/* Crear/Editar Etiqueta */}
+              <div className="bg-gray-50 rounded-lg p-4 mb-4">
+                <h3 className="text-sm font-semibold text-gray-700 mb-3">
+                  {editingTag ? '✏️ Editar Etiqueta' : '➕ Nueva Etiqueta'}
+                </h3>
+                <div className="flex gap-3">
+                  <input
+                    type="text"
+                    value={newTagName}
+                    onChange={(e) => setNewTagName(e.target.value)}
+                    placeholder="Nombre de la etiqueta"
+                    className="flex-1 px-3 py-2 border border-gray-300 rounded-lg"
+                    maxLength="30"
+                  />
+                  <select
+                    value={newTagColor}
+                    onChange={(e) => setNewTagColor(e.target.value)}
+                    className="px-3 py-2 border border-gray-300 rounded-lg"
+                  >
+                    <option value="red">🔴 Rojo</option>
+                    <option value="orange">🟠 Naranja</option>
+                    <option value="yellow">🟡 Amarillo</option>
+                    <option value="green">🟢 Verde</option>
+                    <option value="blue">🔵 Azul</option>
+                    <option value="indigo">🟣 Índigo</option>
+                    <option value="purple">🟪 Púrpura</option>
+                    <option value="pink">🩷 Rosa</option>
+                    <option value="gray">⚫ Gris</option>
+                  </select>
+                  {editingTag ? (
+                    <>
+                      <button
+                        onClick={handleUpdateTag}
+                        className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700"
+                      >
+                        ✅ Guardar
+                      </button>
+                      <button
+                        onClick={cancelEdit}
+                        className="px-4 py-2 bg-gray-400 text-white rounded-lg hover:bg-gray-500"
+                      >
+                        ✖ Cancelar
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={handleCreateTag}
+                      className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+                    >
+                      ➕ Crear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Lista de Etiquetas */}
+              <div>
+                <h3 className="text-sm font-semibold text-gray-700 mb-3">📋 Etiquetas Existentes</h3>
+                {Object.keys(tags).length === 0 ? (
+                  <p className="text-gray-500 text-center py-8">No hay etiquetas creadas aún</p>
+                ) : (
+                  <div className="space-y-2">
+                    {Object.values(tags).map(tag => (
+                      <div key={tag.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg hover:bg-gray-100">
+                        <div className="flex items-center gap-3">
+                          <span className={`px-3 py-1 rounded-full text-sm font-medium ${getTagColor(tag.color)}`}>
+                            {tag.name}
+                          </span>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => startEdit(tag.id)}
+                            className="px-3 py-1 text-blue-600 hover:bg-blue-50 rounded"
+                          >
+                            ✏️ Editar
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (confirm(`¿Eliminar la etiqueta "${tag.name}"? Se eliminará de todas las tareas.`)) {
+                                deleteTag(tag.id);
+                              }
+                            }}
+                            className="px-3 py-1 text-red-600 hover:bg-red-50 rounded"
+                          >
+                            🗑️ Eliminar
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex gap-2 mt-6">
+                <button
+                  onClick={() => setShowTagManager(false)}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 font-medium"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // Modal para asignar etiquetas a una tarea
+      const TaskTagsModal = () => {
+        if (!editingTaskForTags) return null;
+        
+        const task = tasks[editingTaskForTags.month][editingTaskForTags.index];
+        const taskTags = task.ETIQUETAS || [];
+
+        return (
+          <div className="fixed inset-0 modal-overlay flex items-center justify-center z-50">
+            <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold text-gray-800">🏷️ Etiquetas de Tarea</h2>
+                <button onClick={() => { setShowTaskTagsModal(false); setEditingTaskForTags(null); }} className="text-gray-500 hover:text-gray-700">
+                  <Icons.X />
+                </button>
+              </div>
+
+              <div className="mb-4 p-3 bg-gray-50 rounded-lg">
+                <p className="text-sm text-gray-600">Cliente:</p>
+                <p className="font-semibold">{task['Nombre / Razón Social']}</p>
+                <p className="text-sm text-gray-600 mt-1">Modelo: {task.Modelo}</p>
+              </div>
+
+              {Object.keys(tags).length === 0 ? (
+                <div className="text-center py-8">
+                  <p className="text-gray-500 mb-3">No hay etiquetas creadas</p>
+                  <button
+                    onClick={() => {
+                      setShowTaskTagsModal(false);
+                      setEditingTaskForTags(null);
+                      setShowTagManager(true);
+                    }}
+                    className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+                  >
+                    ➕ Crear Etiquetas
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {Object.values(tags).map(tag => {
+                    const isAssigned = taskTags.includes(tag.id);
+                    return (
+                      <div key={tag.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg hover:bg-gray-100">
+                        <span className={`px-3 py-1 rounded-full text-sm font-medium ${getTagColor(tag.color)}`}>
+                          {tag.name}
+                        </span>
+                        <button
+                          onClick={() => {
+                            if (isAssigned) {
+                              removeTagFromTask(editingTaskForTags.month, editingTaskForTags.index, tag.id);
+                            } else {
+                              addTagToTask(editingTaskForTags.month, editingTaskForTags.index, tag.id);
+                            }
+                          }}
+                          className={`px-4 py-1 rounded-lg font-medium ${
+                            isAssigned 
+                              ? 'bg-red-100 text-red-700 hover:bg-red-200' 
+                              : 'bg-green-100 text-green-700 hover:bg-green-200'
+                          }`}
+                        >
+                          {isAssigned ? '✖ Quitar' : '✅ Añadir'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex gap-2 mt-6">
+                <button
+                  onClick={() => { setShowTaskTagsModal(false); setEditingTaskForTags(null); }}
+                  className="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-300 font-medium"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      const canUndo = historyIndex > 0;
+      const canRedo = historyIndex < history.length - 1;
+
+      return (
+        <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
+          {/* Header */}
+          <div className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg">
+            <div className="max-w-7xl mx-auto px-4 py-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h1 className="text-3xl font-bold">📋 Gestor de Tareas Fiscal V17</h1>
+                  <p className="text-blue-100 mt-1">Control completo de obligaciones tributarias • Con Sistema de Etiquetas Personalizadas</p>
+                </div>
+                
+                {/* Botones de Deshacer/Rehacer */}
+                <div className="flex items-center gap-3">
+                  <div className="bg-white/10 backdrop-blur-sm rounded-lg px-4 py-2 flex items-center gap-2">
+                    <button
+                      onClick={undo}
+                      disabled={!canUndo}
+                      className="undo-button p-2 rounded-lg bg-white/20 hover:bg-white/30 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
+                      title="Deshacer (Ctrl+Z)"
+                    >
+                      <Icons.Undo />
+                      <span className="text-sm font-medium">Deshacer</span>
+                    </button>
+                    
+                    <button
+                      onClick={redo}
+                      disabled={!canRedo}
+                      className="undo-button p-2 rounded-lg bg-white/20 hover:bg-white/30 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
+                      title="Rehacer (Ctrl+Y)"
+                    >
+                      <Icons.Redo />
+                      <span className="text-sm font-medium">Rehacer</span>
+                    </button>
+                  </div>
+                  
+                  <div className="text-right text-xs bg-white/10 backdrop-blur-sm rounded-lg px-3 py-2">
+                    <div className="font-medium">{historyIndex + 1} / {history.length}</div>
+                    <div className="text-blue-200">Acciones</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Main Content */}
+          <div className="max-w-7xl mx-auto px-4 py-6">
+            {/* Controles principales */}
+            <div className="bg-white rounded-xl shadow-lg p-6 mb-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4 mb-4">
+                {/* Filtro de Año */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">📅 Año</label>
+                  <select
+                    value={filterYear}
+                    onChange={(e) => setFilterYear(e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  >
+                    <option value="todos">Todos los años</option>
+                    {availableYears.map(year => (
+                      <option key={year} value={year}>{year}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Selector de Mes */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">📅 Mes</label>
+                  <select
+                    value={selectedMonth}
+                    onChange={(e) => setSelectedMonth(e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  >
+                    {filteredMonths.map(month => (
+                      <option key={month} value={month}>{month}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Filtro de Estado - Multi-selección */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">🎯 Estado</label>
+                  <div className="border border-gray-300 rounded-lg p-2 bg-white max-h-48 overflow-y-auto">
+                    {/* Botones Todos/Ninguno */}
+                    <div className="flex gap-2 mb-2 pb-2 border-b border-gray-200">
+                      <button
+                        onClick={() => setFilterEstado(['todos'])}
+                        className={`flex-1 px-2 py-1 text-xs rounded ${filterEstado.includes('todos') ? 'bg-blue-500 text-white' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'}`}
+                      >
+                        ✓ Todos
+                      </button>
+                      <button
+                        onClick={() => setFilterEstado([])}
+                        className={`flex-1 px-2 py-1 text-xs rounded ${filterEstado.length === 0 ? 'bg-blue-500 text-white' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'}`}
+                      >
+                        ✗ Ninguno
+                      </button>
+                    </div>
+                    {/* Checkboxes de estados */}
+                    <div className="space-y-1">
+                      {[0, 1, 2, 3, 4, 5, 6, 7].map(estado => {
+                        const info = getEstadoInfo(estado);
+                        const isSelected = filterEstado.includes('todos') || filterEstado.includes(estado);
+                        return (
+                          <label 
+                            key={estado} 
+                            className={`flex items-center gap-2 px-2 py-1 rounded cursor-pointer transition-colors ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  // Si estaba en 'todos', quitar 'todos' y añadir todos los estados menos este
+                                  if (filterEstado.includes('todos')) {
+                                    // Ya estaba seleccionado, no hacer nada
+                                  } else {
+                                    const newFilter = [...filterEstado, estado];
+                                    // Si se seleccionan todos los 8 estados, cambiar a 'todos'
+                                    if (newFilter.length === 8) {
+                                      setFilterEstado(['todos']);
+                                    } else {
+                                      setFilterEstado(newFilter);
+                                    }
+                                  }
+                                } else {
+                                  // Deseleccionar
+                                  if (filterEstado.includes('todos')) {
+                                    // Pasar de 'todos' a todos menos este
+                                    setFilterEstado([0, 1, 2, 3, 4, 5, 6, 7].filter(e => e !== estado));
+                                  } else {
+                                    setFilterEstado(filterEstado.filter(e => e !== estado));
+                                  }
+                                }
+                              }}
+                              className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
+                            />
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${info.color.replace('hover:', '').replace(/hover:\S+/g, '')}`}>
+                              {info.name}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {/* Indicador de selección */}
+                  <div className="mt-1 text-xs text-gray-500">
+                    {filterEstado.includes('todos') ? 'Todos seleccionados' : 
+                     filterEstado.length === 0 ? 'Ninguno seleccionado' :
+                     `${filterEstado.length} estado${filterEstado.length > 1 ? 's' : ''}`}
+                  </div>
+                </div>
+
+                {/* Filtro de Prioridad - Multi-selección */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">⚡ Prioridad</label>
+                  <div className="border border-gray-300 rounded-lg p-2 bg-white">
+                    {/* Botones Todos/Ninguno */}
+                    <div className="flex gap-2 mb-2 pb-2 border-b border-gray-200">
+                      <button
+                        onClick={() => setFilterPrioridad(['todos'])}
+                        className={`flex-1 px-2 py-1 text-xs rounded ${filterPrioridad.includes('todos') ? 'bg-blue-500 text-white' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'}`}
+                      >
+                        ✓ Todas
+                      </button>
+                      <button
+                        onClick={() => setFilterPrioridad([])}
+                        className={`flex-1 px-2 py-1 text-xs rounded ${filterPrioridad.length === 0 ? 'bg-blue-500 text-white' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'}`}
+                      >
+                        ✗ Ninguna
+                      </button>
+                    </div>
+                    {/* Checkboxes de prioridades */}
+                    <div className="space-y-1">
+                      {['urgente', 'alta', 'media', 'baja', 'sin'].map(prioridad => {
+                        const info = getPrioridadInfo(prioridad);
+                        const isSelected = filterPrioridad.includes('todos') || filterPrioridad.includes(prioridad);
+                        return (
+                          <label 
+                            key={prioridad} 
+                            className={`flex items-center gap-2 px-2 py-1 rounded cursor-pointer transition-colors ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={(e) => {
+                                const todasPrioridades = ['urgente', 'alta', 'media', 'baja', 'sin'];
+                                if (e.target.checked) {
+                                  if (filterPrioridad.includes('todos')) {
+                                    // Ya estaba seleccionado, no hacer nada
+                                  } else {
+                                    const newFilter = [...filterPrioridad, prioridad];
+                                    // Si se seleccionan todas las prioridades, cambiar a 'todos'
+                                    if (newFilter.length === 5) {
+                                      setFilterPrioridad(['todos']);
+                                    } else {
+                                      setFilterPrioridad(newFilter);
+                                    }
+                                  }
+                                } else {
+                                  // Deseleccionar
+                                  if (filterPrioridad.includes('todos')) {
+                                    // Pasar de 'todos' a todos menos este
+                                    setFilterPrioridad(todasPrioridades.filter(p => p !== prioridad));
+                                  } else {
+                                    setFilterPrioridad(filterPrioridad.filter(p => p !== prioridad));
+                                  }
+                                }
+                              }}
+                              className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
+                            />
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${info.color.replace('hover:', '').replace(/hover:\S+/g, '')}`}>
+                              {info.name}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {/* Indicador de selección */}
+                  <div className="mt-1 text-xs text-gray-500">
+                    {filterPrioridad.includes('todos') ? 'Todas seleccionadas' : 
+                     filterPrioridad.length === 0 ? 'Ninguna seleccionada' :
+                     `${filterPrioridad.length} prioridad${filterPrioridad.length > 1 ? 'es' : ''}`}
+                  </div>
+                </div>
+
+                {/* Filtro de Modelo - Multi-selección */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">📑 Modelo</label>
+                  <div className="border border-gray-300 rounded-lg p-2 bg-white max-h-48 overflow-y-auto">
+                    {/* Botones Todos/Ninguno */}
+                    <div className="flex gap-2 mb-2 pb-2 border-b border-gray-200">
+                      <button
+                        onClick={() => setFilterModelo(['todos'])}
+                        className={`flex-1 px-2 py-1 text-xs rounded ${filterModelo.includes('todos') ? 'bg-blue-500 text-white' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'}`}
+                      >
+                        ✓ Todos
+                      </button>
+                      <button
+                        onClick={() => setFilterModelo([])}
+                        className={`flex-1 px-2 py-1 text-xs rounded ${filterModelo.length === 0 ? 'bg-blue-500 text-white' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'}`}
+                      >
+                        ✗ Ninguno
+                      </button>
+                    </div>
+                    {/* Checkboxes de modelos */}
+                    <div className="space-y-1">
+                      {allModels.map(modelo => {
+                        const isSelected = filterModelo.includes('todos') || filterModelo.includes(modelo);
+                        return (
+                          <label 
+                            key={modelo} 
+                            className={`flex items-center gap-2 px-2 py-1 rounded cursor-pointer transition-colors ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={(e) => {
+                                const totalModelos = allModels.length;
+                                if (e.target.checked) {
+                                  if (filterModelo.includes('todos')) {
+                                    // Ya estaba seleccionado, no hacer nada
+                                  } else {
+                                    const newFilter = [...filterModelo, modelo];
+                                    // Si se seleccionan todos los modelos, cambiar a 'todos'
+                                    if (newFilter.length === totalModelos) {
+                                      setFilterModelo(['todos']);
+                                    } else {
+                                      setFilterModelo(newFilter);
+                                    }
+                                  }
+                                } else {
+                                  // Deseleccionar
+                                  if (filterModelo.includes('todos')) {
+                                    // Pasar de 'todos' a todos menos este
+                                    setFilterModelo(allModels.filter(m => m !== modelo));
+                                  } else {
+                                    setFilterModelo(filterModelo.filter(m => m !== modelo));
+                                  }
+                                }
+                              }}
+                              className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
+                            />
+                            <span className="text-sm text-gray-700">{modelo}</span>
+                          </label>
+                        );
+                      })}
+                      {allModels.length === 0 && (
+                        <div className="text-sm text-gray-400 italic px-2 py-1">Sin modelos disponibles</div>
+                      )}
+                    </div>
+                  </div>
+                  {/* Indicador de selección */}
+                  <div className="mt-1 text-xs text-gray-500">
+                    {filterModelo.includes('todos') ? 'Todos seleccionados' : 
+                     filterModelo.length === 0 ? 'Ninguno seleccionado' :
+                     `${filterModelo.length} modelo${filterModelo.length > 1 ? 's' : ''}`}
+                  </div>
+                </div>
+
+                {/* Filtro de Etiquetas */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">🏷️ Etiqueta</label>
+                  <select
+                    value={filterEtiqueta}
+                    onChange={(e) => setFilterEtiqueta(e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  >
+                    <option value="todos">Todas las etiquetas</option>
+                    {Object.values(tags).map(tag => (
+                      <option key={tag.id} value={tag.id}>{tag.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Búsqueda y botones de acción */}
+              <div className="flex flex-col md:flex-row gap-3">
+                <div className="flex-1 relative">
+                  <Icons.Search />
+                  <input
+                    type="text"
+                    placeholder="🔍 Buscar por cliente o NIF..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  />
+                </div>
+
+                {/* Botón Gestionar */}
+                <div className="relative">
+                  <button
+                    onClick={() => setShowManageMenu(!showManageMenu)}
+                    className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 font-medium flex items-center gap-2 whitespace-nowrap"
+                  >
+                    <Icons.Menu /> Gestionar
+                  </button>
+                  
+                  {showManageMenu && (
+                    <div className="absolute right-0 mt-2 w-64 bg-white rounded-lg shadow-xl border border-gray-200 z-10">
+                      <button
+                        onClick={() => { setShowAddTaskModal(true); setShowManageMenu(false); }}
+                        className="w-full text-left px-4 py-3 hover:bg-gray-50 flex items-center gap-2 border-b"
+                      >
+                        <Icons.Plus /> Añadir Tarea Individual
+                      </button>
+                      <button
+                        onClick={() => { setShowAddClientModal(true); setShowManageMenu(false); }}
+                        className="w-full text-left px-4 py-3 hover:bg-gray-50 flex items-center gap-2 border-b"
+                      >
+                        <Icons.Users /> Añadir Cliente
+                      </button>
+                      <button
+                        onClick={() => { setShowDeleteClientModal(true); setShowManageMenu(false); }}
+                        className="w-full text-left px-4 py-3 hover:bg-gray-50 flex items-center gap-2 border-b text-red-600"
+                      >
+                        <Icons.Trash /> Eliminar Cliente
+                      </button>
+                      <button
+                        onClick={() => { setShowTagManager(true); setShowManageMenu(false); }}
+                        className="w-full text-left px-4 py-3 hover:bg-gray-50 flex items-center gap-2 border-b"
+                      >
+                        🏷️ Gestor de Etiquetas
+                      </button>
+                      <button
+                        onClick={() => { setShowAddYearModal(true); setShowManageMenu(false); }}
+                        className="w-full text-left px-4 py-3 hover:bg-gray-50 flex items-center gap-2 border-b"
+                      >
+                        <Icons.Calendar /> Crear Nuevo Año
+                      </button>
+                      <button
+                        onClick={() => { exportData(); setShowManageMenu(false); }}
+                        className="w-full text-left px-4 py-3 hover:bg-gray-50 flex items-center gap-2 border-b"
+                      >
+                        <Icons.Download /> Exportar Datos
+                      </button>
+                      <button
+                        onClick={() => { setShowImportModal(true); setShowManageMenu(false); }}
+                        className="w-full text-left px-4 py-3 hover:bg-gray-50 flex items-center gap-2 border-b"
+                      >
+                        <Icons.Upload /> Importar Datos
+                      </button>
+                      <button
+                        onClick={() => { resetData(); setShowManageMenu(false); }}
+                        className="w-full text-left px-4 py-3 hover:bg-gray-50 flex items-center gap-2 text-red-600"
+                      >
+                        <Icons.RefreshCw /> Restaurar Datos Originales
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Modo de vista */}
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setViewMode('lista')}
+                    className={`px-4 py-2 rounded-lg font-medium ${viewMode === 'lista' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                  >
+                    📋 Lista
+                  </button>
+                  <button
+                    onClick={() => setViewMode('estadisticas')}
+                    className={`px-4 py-2 rounded-lg font-medium ${viewMode === 'estadisticas' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}`}
+                  >
+                    📊 Stats
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Vista de Lista */}
+            {viewMode === 'lista' && (
+              <div className="bg-white rounded-xl shadow-lg overflow-hidden">
+                {/* Estadísticas rápidas */}
+                <div className="bg-gradient-to-r from-blue-500 to-indigo-500 p-4">
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-white">
+                    <div className="text-center">
+                      <div className="text-3xl font-bold">{stats.total}</div>
+                      <div className="text-sm text-blue-100">Total Tareas</div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-3xl font-bold">{stats.pendientes}</div>
+                      <div className="text-sm text-blue-100">Pendientes</div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-3xl font-bold">{stats.presentado}</div>
+                      <div className="text-sm text-blue-100">Presentadas</div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-3xl font-bold">{stats.progreso}%</div>
+                      <div className="text-sm text-blue-100">Progreso</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Tabla de tareas */}
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead className="bg-gray-800 text-white">
+                      <tr>
+                        <th className="sortable-header px-4 py-3 text-left text-sm font-semibold" onClick={() => handleSort('cliente')}>
+                          Cliente {sortColumn === 'cliente' && (sortDirection === 'asc' ? '↑' : '↓')}
+                        </th>
+                        <th className="sortable-header px-4 py-3 text-left text-sm font-semibold" onClick={() => handleSort('nif')}>
+                          NIF/CIF {sortColumn === 'nif' && (sortDirection === 'asc' ? '↑' : '↓')}
+                        </th>
+                        <th className="sortable-header px-4 py-3 text-left text-sm font-semibold" onClick={() => handleSort('modelo')}>
+                          Modelo {sortColumn === 'modelo' && (sortDirection === 'asc' ? '↑' : '↓')}
+                        </th>
+                        <th className="sortable-header px-4 py-3 text-left text-sm font-semibold" onClick={() => handleSort('fecha')}>
+                          Fecha {sortColumn === 'fecha' && (sortDirection === 'asc' ? '↑' : '↓')}
+                        </th>
+                        <th className="sortable-header px-4 py-3 text-left text-sm font-semibold" onClick={() => handleSort('prioridad')}>
+                          Prioridad {sortColumn === 'prioridad' && (sortDirection === 'asc' ? '↑' : '↓')}
+                        </th>
+                        <th className="sortable-header px-4 py-3 text-left text-sm font-semibold" onClick={() => handleSort('estado')}>
+                          Estado {sortColumn === 'estado' && (sortDirection === 'asc' ? '↑' : '↓')}
+                        </th>
+                        <th className="px-4 py-3 text-left text-sm font-semibold">
+                          Etiquetas
+                        </th>
+                        <th className="sortable-header px-4 py-3 text-left text-sm font-semibold" onClick={() => handleSort('observaciones')}>
+                          Observaciones {sortColumn === 'observaciones' && (sortDirection === 'asc' ? '↑' : '↓')}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200">
+                      {filteredTasks.length === 0 ? (
+                        <tr>
+                          <td colSpan="8" className="px-4 py-8 text-center text-gray-500">
+                            No hay tareas que coincidan con los filtros seleccionados
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredTasks.map((task, idx) => {
+                          const info = getEstadoInfo(task.ESTADO);
+                          const Icon = info.Icon;
+                          
+                          return (
+                            <tr key={idx} className="hover:bg-gray-50 transition-colors">
+                              <td className="px-4 py-3 text-sm">{task['Nombre / Razón Social']}</td>
+                              <td className="px-4 py-3 text-sm font-mono">{task['N.I.F. / C.I.F']}</td>
+                              <td className="px-4 py-3 text-sm font-semibold">{task.Modelo}</td>
+                              <td className="px-4 py-3 text-sm">
+                                {editingTaskId === `${selectedMonth}-${task.originalIndex}` && editingField === 'fecha' ? (
+                                  <input
+                                    type="date"
+                                    defaultValue={task['Fecha Presentación'] || ''}
+                                    onBlur={(e) => updateTaskField(selectedMonth, task.originalIndex, 'Fecha Presentación', e.target.value)}
+                                    onKeyPress={(e) => e.key === 'Enter' && e.target.blur()}
+                                    autoFocus
+                                    className="w-full px-2 py-1 border border-blue-300 rounded"
+                                  />
+                                ) : (
+                                  <div
+                                    className="editable-field"
+                                    onClick={() => {
+                                      setEditingTaskId(`${selectedMonth}-${task.originalIndex}`);
+                                      setEditingField('fecha');
+                                    }}
+                                  >
+                                    {task['Fecha Presentación'] || <span className="text-gray-400">Sin fecha</span>}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-4 py-3">
+                                <select
+                                  value={task.PRIORIDAD || 'sin'}
+                                  onChange={(e) => {
+                                    updateTaskField(selectedMonth, task.originalIndex, 'PRIORIDAD', e.target.value);
+                                  }}
+                                  className={`w-full px-3 py-1.5 rounded-lg text-xs font-medium border-0 cursor-pointer ${getPrioridadInfo(task.PRIORIDAD || 'sin').color}`}
+                                  style={{ appearance: 'auto' }}
+                                >
+                                  <option value="sin" className="bg-white text-gray-700">⚪ Sin prioridad</option>
+                                  <option value="baja" className="bg-white text-gray-700">🟢 Baja</option>
+                                  <option value="media" className="bg-white text-gray-700">🟡 Media</option>
+                                  <option value="alta" className="bg-white text-gray-700">🟠 Alta</option>
+                                  <option value="urgente" className="bg-white text-gray-700">🔴 Urgente</option>
+                                </select>
+                              </td>
+                              <td className="px-4 py-3">
+                                <select
+                                  value={task.ESTADO === null || task.ESTADO === undefined ? 0 : Number(task.ESTADO)}
+                                  onChange={(e) => {
+                                    updateTaskField(selectedMonth, task.originalIndex, 'ESTADO', parseInt(e.target.value));
+                                  }}
+                                  className={`w-full px-3 py-1.5 rounded-lg text-sm font-medium border-0 cursor-pointer ${info.color.replace('hover:', '')}`}
+                                  style={{ appearance: 'auto' }}
+                                >
+                                  <option value="0" className="bg-white text-gray-700">⏱️ 1. Inicial</option>
+                                  <option value="1" className="bg-white text-gray-700">📤 2. Solicitado</option>
+                                  <option value="2" className="bg-white text-gray-700">⚠️ 3. En Proceso</option>
+                                  <option value="3" className="bg-white text-gray-700">📄 4. En Revisión</option>
+                                  <option value="4" className="bg-white text-gray-700">✅ 5. Preparado</option>
+                                  <option value="5" className="bg-white text-gray-700">✅ 6. Presentado</option>
+                                  <option value="6" className="bg-white text-gray-700">🚫 7. No Presenta</option>
+                                  <option value="7" className="bg-white text-gray-700">📤 8. Enviado</option>
+                                </select>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-wrap gap-1">
+                                  {(task.ETIQUETAS || []).map(tagId => {
+                                    const tag = tags[tagId];
+                                    if (!tag) return null;
+                                    return (
+                                      <span key={tagId} className={`px-2 py-0.5 rounded-full text-xs font-medium ${getTagColor(tag.color)}`}>
+                                        {tag.name}
+                                      </span>
+                                    );
+                                  })}
+                                  <button
+                                    onClick={() => {
+                                      setEditingTaskForTags({ month: selectedMonth, index: task.originalIndex });
+                                      setShowTaskTagsModal(true);
+                                    }}
+                                    className="px-2 py-0.5 text-xs text-blue-600 hover:bg-blue-50 rounded border border-blue-200 hover:border-blue-300"
+                                  >
+                                    🏷️ +
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-sm">
+                                {editingTaskId === `${selectedMonth}-${task.originalIndex}` && editingField === 'observaciones' ? (
+                                  <textarea
+                                    defaultValue={task.OBSERVACIONES || ''}
+                                    onBlur={(e) => updateTaskField(selectedMonth, task.originalIndex, 'OBSERVACIONES', e.target.value)}
+                                    autoFocus
+                                    className="w-full px-2 py-1 border border-blue-300 rounded"
+                                    rows="2"
+                                  />
+                                ) : (
+                                  <div
+                                    className="editable-field max-w-xs"
+                                    onClick={() => {
+                                      setEditingTaskId(`${selectedMonth}-${task.originalIndex}`);
+                                      setEditingField('observaciones');
+                                    }}
+                                  >
+                                    {task.OBSERVACIONES || <span className="text-gray-400 italic">Añadir observación...</span>}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Vista de Estadísticas */}
+            {viewMode === 'estadisticas' && (
+              <div className="space-y-6">
+                {/* Estadísticas Generales */}
+                <div className="bg-white rounded-xl shadow-lg p-6">
+                  <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+                    <Icons.BarChart /> Estadísticas Generales
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div className="bg-gradient-to-br from-blue-500 to-blue-600 text-white p-6 rounded-lg">
+                      <div className="text-4xl font-bold mb-2">{globalStats.totalTasks}</div>
+                      <div className="text-blue-100">Total de Tareas</div>
+                      <div className="text-sm mt-2">En {filterYear === 'todos' ? 'todos los años' : filterYear}</div>
+                    </div>
+                    <div className="bg-gradient-to-br from-orange-500 to-orange-600 text-white p-6 rounded-lg">
+                      <div className="text-4xl font-bold mb-2">{globalStats.pendientes}</div>
+                      <div className="text-orange-100">Tareas Pendientes</div>
+                      <div className="text-sm mt-2">Estado: Inicial</div>
+                    </div>
+                    <div className="bg-gradient-to-br from-green-500 to-green-600 text-white p-6 rounded-lg">
+                      <div className="text-4xl font-bold mb-2">{globalStats.progreso}%</div>
+                      <div className="text-green-100">Progreso Global</div>
+                      <div className="text-sm mt-2">{globalStats.completadas} completadas</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Top Clientes */}
+                <div className="bg-white rounded-xl shadow-lg p-6">
+                  <h2 className="text-xl font-bold text-gray-800 mb-4">🏆 Top 5 Clientes (por número de tareas)</h2>
+                  <div className="space-y-3">
+                    {globalStats.topClients.map(([cliente, count], idx) => (
+                      <div key={cliente} className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-500 to-indigo-500 text-white flex items-center justify-center font-bold">
+                          {idx + 1}
+                        </div>
+                        <div className="flex-1 bg-gray-100 rounded-lg p-3">
+                          <div className="font-semibold text-gray-800">{cliente}</div>
+                          <div className="text-sm text-gray-600">{count} tareas</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Estadísticas por Modelo (del mes actual) */}
+                <div className="bg-white rounded-xl shadow-lg p-6">
+                  <h2 className="text-xl font-bold text-gray-800 mb-4">📊 Progreso por Modelo - {selectedMonth}</h2>
+                  <div className="space-y-4">
+                    {Object.entries(statsByModel).sort((a, b) => b[1].total - a[1].total).map(([modelo, stats]) => (
+                      <div key={modelo} className="border-l-4 border-blue-500 pl-4">
+                        <div className="flex justify-between items-center mb-2">
+                          <span className="font-semibold text-gray-800">{modelo}</span>
+                          <span className="text-sm text-gray-600">{stats.finalizadas}/{stats.total}</span>
+                        </div>
+                        <div className="w-full bg-gray-200 rounded-full h-3 mb-2">
+                          <div 
+                            className="bg-gradient-to-r from-blue-500 to-indigo-500 h-3 rounded-full transition-all duration-300"
+                            style={{ width: `${stats.progreso}%` }}
+                          ></div>
+                        </div>
+                        <div className="flex gap-4 text-xs text-gray-600">
+                          <span>✅ {stats.completadas} En Revisión</span>
+                          <span>📤 {stats.presentado} Presentadas</span>
+                          <span>📧 {stats.enviado} Enviadas</span>
+                          <span>🚫 {stats.noPresenta} No Presenta</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Leyenda de estados y prioridades */}
+                <div className="bg-white rounded-xl shadow-lg p-6">
+                  <h3 className="text-sm font-semibold text-gray-700 mb-3">💡 Notas: Haz clic en títulos para ordenar • Usa los selectores desplegables para cambiar estado/prioridad</h3>
+                  
+                  <div className="mb-4">
+                    <h4 className="text-xs font-semibold text-gray-600 mb-2">Estados:</h4>
+                    <div className="flex flex-wrap gap-3">
+                      {[0, 1, 2, 3, 4, 5, 6, 7].map(estado => {
+                        const info = getEstadoInfo(estado);
+                        const Icon = info.Icon;
+                        return (<div key={estado} className="flex items-center"><span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-sm font-medium ${info.color.replace('hover:', '')}`}><Icon /><span>{info.name}</span></span></div>);
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="mb-4">
+                    <h4 className="text-xs font-semibold text-gray-600 mb-2">Prioridades:</h4>
+                    <div className="flex flex-wrap gap-3">
+                      {['urgente', 'alta', 'media', 'baja', 'sin'].map(prioridad => {
+                        const info = getPrioridadInfo(prioridad);
+                        return (<div key={prioridad} className="flex items-center"><span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium ${info.color.replace('hover:', '')}`}><span>{info.name}</span></span></div>);
+                      })}
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-gray-500">💾 Auto-guardado • 🔍 Filtrar por año, mes, estado, prioridad, etiquetas y modelo • 📋 Selectores desplegables para cambio rápido • ⚡ Prioridades para urgencia temporal • 🏷️ Etiquetas ilimitadas y personalizables • 🔄 Observaciones y etiquetas se propagan automáticamente a meses futuros • ➕ Añadir tareas desde Gestionar • ↶↷ Ctrl+Z/Ctrl+Y para Deshacer/Rehacer</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Modales */}
+          {showAddTaskModal && <AddTaskModal />}
+          {showAddClientModal && <AddClientModal />}
+          {showDeleteClientModal && <DeleteClientModal />}
+          {showAddYearModal && <AddYearModal />}
+          {showImportModal && <ImportModal />}
+          {showTagManager && <TagManagerModal />}
+          {showTaskTagsModal && <TaskTagsModal />}
+        </div>
+      );
+    };
+
+    ReactDOM.render(<GestorTareasFinal />, document.getElementById('root'));
+  </script>
+</body>
+</html>
